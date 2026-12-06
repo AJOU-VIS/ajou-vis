@@ -69,5 +69,11 @@ DB["이용료"] = [H("무관한 문서", 0.4)]
 _, mn2 = C.multi_search(fake_search, ["헬스장 몇 시까지 하고", "한 달 이용료는 얼마야?"])
 check("한 토막이 낮으면 최솟값이 낮음", abs(mn2 - 0.4) < 1e-9)
 
+# v2: 원문 전체 점수가 더 높으면 관문 점수는 그 값 이상 (원래 건너뛰던 질문을 더 재작성하지 않는다)
+hits3, g3 = C.multi_search(fake_search, ["헬스장 몇 시까지 하고", "한 달 이용료는 얼마야?"], whole=[H("전체 검색 문서", 0.78)])
+check("관문 점수 = max(전체, 토막 최솟값)", abs(g3 - 0.78) < 1e-9)
+check("원문 검색 결과도 합쳐짐", "전체 검색 문서" in [h.text for h in hits3])
+check("머리말 금지 지시문", "머리말" in C.NOTE and C.EXTRA_SENTENCES == 1)
+
 print("\n실패 없음" if not FAIL else f"\n실패 {FAIL}개")
 sys.exit(1 if FAIL else 0)

@@ -99,8 +99,24 @@ def _merge(per_part: list[list]) -> list:
     return sorted((must + rest)[:max(CAP, len(must))], key=lambda h: -h.score)
 
 
-def multi_search(search: Callable[..., list], parts: list[str], per: int = PER_PART_K) -> tuple[list, float]:
-    """(합친 검색 결과, 토막별 최고 점수의 최솟값). 토막이 하나면 평소 검색과 같다."""
+# 두 가지를 묻는 질문에 붙이는 지시 (v2): 머리말이 한 문장을 먹어 둘째 답이 문장 상한에 잘리는 것을 막는다
+NOTE = ("\n\n[참고] 이 질문은 서로 다른 두 가지를 묻는다. '두 가지를 답해드릴게요' 같은 머리말 없이 첫 문장부터 "
+        "바로 답하고, 두 질문 모두에 답한다. 각 질문은 한 문장으로 짧게 답한다.")
+EXTRA_SENTENCES = 1   # 복합 질문은 문장 상한을 1개 늘린다 (기본 3 → 4)
+
+
+def multi_search(search: Callable[..., list], parts: list[str], per: int = PER_PART_K,
+                 whole: list | None = None) -> tuple[list, float]:
+    """(합친 검색 결과, 관문 점수). 토막이 하나면 평소 검색과 같다.
+
+    v2: 관문 점수 = max(원문 전체 점수, 토막별 최고 점수의 최솟값). v1은 최솟값만 써서, 짧은 토막이 전체보다 낮게 나와
+    원래 건너뛰던 질문까지 재작성하게 만들었다(생략 10/24 → 6/24). 이제는 기준보다 나빠지지 않는다.
+    원문 검색 결과도 합쳐 두어 검색 품질이 기준(끔)보다 떨어지지 않게 한다.
+    """
     per_part = [search(p, top_k=per) for p in parts]
     tops = [max((h.score for h in hits), default=0.0) for hits in per_part]
-    return _merge(per_part), (min(tops) if tops else 0.0)
+    gate = min(tops) if tops else 0.0
+    if whole:
+        per_part.append(whole)
+        gate = max(gate, max(h.score for h in whole))
+    return _merge(per_part), gate

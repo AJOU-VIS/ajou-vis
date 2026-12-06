@@ -192,7 +192,7 @@ def chat_completions(req: ChatRequest):
         def _search_utt():
             """원문 검색. 복합 질문이면 토막별로 검색해 합치고, 관문 점수는 토막 점수의 최솟값."""
             if len(parts) > 1:
-                return compound.multi_search(retriever.search, parts)
+                return compound.multi_search(retriever.search, parts, whole=retriever.search(utterance))
             h = retriever.search(utterance)
             return h, max((x.score for x in h), default=0.0)
 
@@ -241,6 +241,8 @@ def chat_completions(req: ChatRequest):
         history=history, lang=lang, question=question,
         context=context,
     )
+    if T.get("compound") and question == utterance and lang == "ko":
+        user_msg += compound.NOTE
     path = "seat" if is_seat else ("llm" if need_search else "no_search")
     return _llm_respond(system, user_msg, max_tokens, req, {**turn, "path": path, "hits": hits}, T)
 
@@ -270,7 +272,8 @@ def _llm_respond(system: str, user_msg: str, max_tokens: int, req: ChatRequest,
         latency_log.mark(T, "t_llm_start")
         raw = latency_log.mark_first(
             llm.chat_stream(system=system, user=user_msg, max_tokens=max_tokens), T, "t_first_token")
-        pieces = latency_log.mark_first(sentence_limit.limit_stream(raw), T, "t_first_piece", log_it=True)
+        n_sent = sentence_limit.MAX_SENTENCES + (compound.EXTRA_SENTENCES if (T and T.get("compound") and sentence_limit.MAX_SENTENCES > 0) else 0)
+        pieces = latency_log.mark_first(sentence_limit.limit_stream(raw, n_sent), T, "t_first_piece", log_it=True)
         if turn:
             pieces = _recording(pieces, turn)
         # 기록(화면 표시 텍스트)은 그대로 두고, TTS로 가는 스트림에만 첫 쉼표 분할을 건다
@@ -284,7 +287,8 @@ def _llm_respond(system: str, user_msg: str, max_tokens: int, req: ChatRequest,
                                  media_type="text/event-stream",
                                  headers={"X-Rewrite-Skip": "1" if (T and T.get("rw_skip")) else "0"})
 
-    answer = sentence_limit.limit_text(llm.chat(system=system, user=user_msg, max_tokens=max_tokens))
+    n_sent = sentence_limit.MAX_SENTENCES + (compound.EXTRA_SENTENCES if (T and T.get("compound") and sentence_limit.MAX_SENTENCES > 0) else 0)
+    answer = sentence_limit.limit_text(llm.chat(system=system, user=user_msg, max_tokens=max_tokens), n_sent)
     if turn:
         turns.record(answer=answer, **turn)
     return _openai_response(answer, req.model)
