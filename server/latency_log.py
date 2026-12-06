@@ -56,6 +56,7 @@ def log(t: dict[str, Any] | None) -> None:
         f" | 재작성 {_rw(t)}"
         f" | 검색·게이트 {_d(t, 't_rewrite', 't_search')}"
         f" | Claude 첫 토큰 {_d(t, 't_llm_start', 't_first_token')}"
-        f" | 요청→첫 조각 {_d(t, 't0', 't_first_piece')} (초)",
+        f" | 요청→첫 조각 {_d(t, 't0', 't_first_piece')}"
+        f" | 요청→첫 덩어리 {_d(t, 't0', 't_first_chunk')}[분할={'예' if t.get('split_used') else '아니오'}, 켬={'예' if t.get('early_split') else '아니오'}] (초)",
         flush=True,
     )

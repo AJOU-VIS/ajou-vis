@@ -24,9 +24,11 @@ from pydantic import BaseModel
 
 import crisis
 import gate
+import early_split
 import latency_log
 import llm
 import prompts_loader
+import compound
 import rewrite_gate
 import rewriter
 import sentence_limit
@@ -57,6 +59,8 @@ class ChatRequest(BaseModel):
     stream: bool = False
     rewrite_gate: bool | None = None  # 실험: 재작성 우회 관문을 요청 단위로 켜고 끔 (없으면 환경변수 REWRITE_GATE)
     rewrite_gate_tau: float | None = None  # 실험: 이 요청에서만 기준 점수(τ)를 바꿔 본다 (없으면 환경변수 REWRITE_GATE_TAU)
+    compound_split: bool | None = None  # 실험: 한 번에 두 가지를 묻는 질문을 나눠 검색하기를 요청 단위로 켜고 끔 (없으면 환경변수 COMPOUND_SPLIT)
+    early_split: bool | None = None  # 실험: 첫 쉼표에서 TTS로 먼저 넘기기를 요청 단위로 켜고 끔 (없으면 환경변수 EARLY_SPLIT)
 
 
 def _split_request(messages: list[Message]) -> tuple[str, str]:
@@ -181,11 +185,22 @@ def chat_completions(req: ChatRequest):
     else:
         # 팔로업 재작성 → 검색 필요 여부 판정 (실험: 독립 질문이면 재작성 호출을 건너뛴다)
         do_rewrite = True
+        parts = compound.split(utterance) if compound.enabled(req.compound_split) else [utterance]
+        if len(parts) > 1:
+            T["compound"] = len(parts)
+
+        def _search_utt():
+            """원문 검색. 복합 질문이면 토막별로 검색해 합치고, 관문 점수는 토막 점수의 최솟값."""
+            if len(parts) > 1:
+                return compound.multi_search(retriever.search, parts)
+            h = retriever.search(utterance)
+            return h, max((x.score for x in h), default=0.0)
+
         if history.strip() and rewrite_gate.enabled(req.rewrite_gate):
             def _peek() -> float:
                 pre["q"] = utterance
-                pre["hits"] = retriever.search(utterance)
-                return max((h.score for h in pre["hits"]), default=0.0)
+                pre["hits"], score = _search_utt()
+                return score
             do_rewrite, why = rewrite_gate.decide(utterance, _peek, req.rewrite_gate_tau)
             T["rw_skip" if not do_rewrite else "rw_why"] = why
         if do_rewrite:
@@ -210,6 +225,8 @@ def chat_completions(req: ChatRequest):
             hits = []
         elif pre.get("q") == search_q:
             hits = pre["hits"]   # 관문에서 이미 검색한 결과를 재사용
+        elif T.get("compound") and search_q == utterance:
+            hits = _search_utt()[0]   # 히스토리가 없어 관문을 안 탄 복합 질문
         else:
             hits = retriever.search(search_q)
         latency_log.mark(T, "t_search")
@@ -239,6 +256,14 @@ def _recording(pieces, turn: dict):
         turns.record(answer="".join(parts).strip(), **turn)
 
 
+def _mark_chunk(T, split: bool) -> None:
+    """첫 덩어리 끝(첫 문장 끝 또는 앞당긴 쉼표)이 나온 시각을 기록한다."""
+    if T is not None and "t_first_chunk" not in T:
+        latency_log.mark(T, "t_first_chunk")
+        T["split_used"] = split
+        latency_log.log(T)  # 첫 덩어리 시각까지 채운 줄을 한 번 더 남긴다 (앞 줄은 첫 조각 시점의 중간 기록)
+
+
 def _llm_respond(system: str, user_msg: str, max_tokens: int, req: ChatRequest,
                  turn: dict | None = None, T=None):
     if req.stream:
@@ -248,6 +273,12 @@ def _llm_respond(system: str, user_msg: str, max_tokens: int, req: ChatRequest,
         pieces = latency_log.mark_first(sentence_limit.limit_stream(raw), T, "t_first_piece", log_it=True)
         if turn:
             pieces = _recording(pieces, turn)
+        # 기록(화면 표시 텍스트)은 그대로 두고, TTS로 가는 스트림에만 첫 쉼표 분할을 건다
+        on = early_split.enabled(req.early_split)
+        if T is not None:
+            T["early_split"] = on
+        pieces = early_split.split_first_clause(
+            pieces, on=on, on_first_boundary=lambda split: _mark_chunk(T, split))
         # 응답 헤더로 이번 요청이 재작성을 건너뛰었는지 알린다 (실험 스크립트가 읽는다)
         return StreamingResponse(_stream_pieces(pieces, req.model),
                                  media_type="text/event-stream",
